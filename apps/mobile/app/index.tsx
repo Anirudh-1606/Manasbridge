@@ -1,12 +1,23 @@
-import { View, Text } from 'react-native';
+import { Redirect } from 'expo-router';
+import { View, ActivityIndicator } from 'react-native';
+import { useAuth } from '../hooks/useAuth';
+import { useLanguage } from '../hooks/useLanguage';
 
-export default function HomeScreen() {
-  return (
-    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#12081F' }}>
-      <Text style={{ color: '#FFFFFF', fontSize: 24, fontWeight: 'bold' }}>ManasBridge</Text>
-      <Text style={{ color: '#7C4DBC', fontSize: 16, marginTop: 8 }}>
-        Voice-first mental health screening
-      </Text>
-    </View>
-  );
+export default function IndexScreen() {
+  const { isAuthenticated, isLoading, onboardingComplete } = useAuth();
+  const { isLoaded } = useLanguage();
+
+  if (isLoading || !isLoaded) {
+    return (
+      <View className="flex-1 items-center justify-center bg-background">
+        <ActivityIndicator size="large" color="#7C4DBC" />
+      </View>
+    );
+  }
+
+  if (!isAuthenticated || !onboardingComplete) {
+    return <Redirect href="/(auth)/language-select" />;
+  }
+
+  return <Redirect href="/(tabs)" />;
 }
