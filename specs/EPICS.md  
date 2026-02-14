@@ -1,0 +1,865 @@
+# ManasBridge — EPIC Breakdown
+
+## PRD Summary
+
+ManasBridge is a voice-first AI mental health screening app for rural India. It uses Gemini Live API to conduct clinically validated PHQ-9/GAD-7 screenings in Telugu, Hindi, and Tamil through natural conversation, scores severity, triages to appropriate care (self-care → Tele-MANAS → DMHP → emergency), and coordinates follow-up with ASHA community health workers. The system comprises a React Native (Expo) mobile app, a NestJS backend with MongoDB, and integrations with Gemini Live API, Firebase Auth, MSG91/Twilio SMS, and ABDM (ABHA health ID).
+
+---
+
+## EPIC Dependency Graph
+
+```
+EPIC 1: Monorepo & Shared Foundation
+  │
+  ├──► EPIC 2: Backend Core (Auth + Users + DB)
+  │       │
+  │       ├──► EPIC 5: Screening Persistence & Scoring API
+  │       │       │
+  │       │       ├──► EPIC 7: Referral Engine & ASHA Alerts
+  │       │       │
+  │       │       └──► EPIC 8: Analytics & Trend Tracking
+  │       │
+  │       └──► EPIC 9: ABDM / ABHA Integration
+  │
+  ├──► EPIC 3: Gemini Live API Voice Pipeline
+  │       │
+  │       └──► EPIC 4: Clinical Screening Engine (PHQ-9/GAD-7)
+  │               │
+  │               └──► EPIC 6: Mobile App Screens & UX
+  │
+  └──► EPIC 10: Security, Privacy & Compliance
+
+EPIC 11: Self-Care Content Module (independent, low dependency)
+EPIC 12: Accessibility & Offline Mode (cross-cutting, after core features)
+EPIC 13: Testing & Quality (continuous, alongside all EPICs)
+```
+
+---
+
+## EPIC 1: Monorepo & Shared Foundation
+
+### Overview
+Set up the project monorepo structure, shared TypeScript packages, CI scaffolding, and developer tooling. This is the foundation everything else builds on — no feature work starts until this is solid.
+
+### Goals
+- Single-command dev environment setup for mobile + backend
+- Shared type definitions so mobile and backend never drift on data contracts
+- Linting, formatting, and build pipeline from day one
+
+### Scope
+**In Scope:**
+- Turborepo (or npm workspaces) monorepo with `apps/mobile`, `apps/backend`, `packages/shared`
+- `packages/shared` with TypeScript types: `User`, `Screening`, `Referral`, `AshaAlert`, `ScreeningResult`
+- `packages/shared/constants`: PHQ-9/GAD-7 scoring thresholds, severity levels, helpline numbers
+- ESLint + Prettier config (shared root)
+- Root `package.json` scripts: `dev`, `build`, `lint`, `test`
+- `.env.example` files for mobile and backend
+- Basic README with setup instructions
+
+**Out of Scope:**
+- CI/CD pipeline (GitHub Actions) — separate task post-hackathon
+- Docker setup for backend — not needed for initial development
+- Production deployment config
+
+### Technical Approach
+Use Turborepo for monorepo orchestration. `packages/shared` is a plain TypeScript package compiled with `tsc` and consumed by both apps. Expo and NestJS both support TypeScript path aliases to reference the shared package.
+
+### Key Deliverables
+1. `turbo.json` with pipeline config for build/dev/lint/test — runs `turbo dev` and both apps start
+2. `packages/shared/types/` with all data model interfaces matching SPEC.md Section 6
+3. `packages/shared/constants/scoring.ts` with PHQ-9 and GAD-7 threshold logic (pure functions, zero dependencies)
+4. `packages/shared/constants/severity.ts` with severity config (labels, colors, messages, actions)
+5. `packages/shared/constants/helplines.ts` with crisis numbers (Vandrevala, iCall, Tele-MANAS)
+
+### Dependencies
+- Upstream: None (first EPIC)
+- Downstream: All other EPICs
+
+### Risks
+- Turborepo + Expo can have path resolution quirks with Metro bundler
+- Mitigation: Use `@manasbridge/shared` package name with explicit `main` and `types` in package.json
+
+### Estimated Complexity
+**S** — Standard scaffolding, clear path, no research needed. ~3-5 issues.
+
+---
+
+## EPIC 2: Backend Core (Auth + Users + Database)
+
+### Overview
+Stand up the NestJS backend with MongoDB, phone-based OTP authentication via Firebase, and user CRUD. This gives the app a persistent identity layer so screening data, referrals, and alerts can be tied to real users.
+
+### Goals
+- Users can sign up/login with phone number + OTP (no email, no password)
+- User profiles store name, age, gender, language, district, ASHA worker link, emergency contact
+- JWT-based auth for all subsequent API calls
+
+### Scope
+**In Scope:**
+- NestJS project scaffold with modular architecture
+- MongoDB Atlas connection with Mongoose ODM
+- `users` collection with schema from SPEC.md Section 6.1
+- Firebase Admin SDK integration for phone OTP verification
+- Auth module: `POST /auth/send-otp`, `POST /auth/verify-otp`, `POST /auth/refresh`
+- Users module: `GET /users/me`, `PUT /users/me`, `PUT /users/me/asha-worker`, `PUT /users/me/emergency-contact`
+- JWT auth guard (applied globally, whitelist auth endpoints)
+- Request validation with `class-validator` DTOs
+- Global exception filter for consistent error responses
+- Health check endpoint `GET /health`
+
+**Out of Scope:**
+- ABHA/ABDM verification (EPIC 9)
+- Screening, referral, alert endpoints (EPICs 5, 7)
+- Rate limiting, advanced security (EPIC 10)
+
+### Technical Approach
+NestJS with `@nestjs/mongoose` for MongoDB. Firebase Admin SDK handles OTP send/verify — the client triggers Firebase Auth, gets an ID token, sends it to our backend which verifies it and issues a JWT. This avoids building our own OTP infrastructure.
+
+### Key Deliverables
+1. NestJS project at `apps/backend/` with modular structure (`auth/`, `users/`, `common/`)
+2. MongoDB connection with `users` collection and Mongoose schema
+3. Auth flow: Firebase ID token → backend verification → JWT issue → JWT guard on protected routes
+4. User CRUD endpoints with validation DTOs
+5. Global exception filter returning `{ success, message, data?, error? }` shape
+6. `GET /health` returning uptime + DB connection status
+
+### Dependencies
+- Upstream: EPIC 1 (shared types)
+- Downstream: EPICs 5, 7, 8, 9
+
+### Risks
+- Firebase Admin SDK setup requires a GCP service account JSON — must be in `.env`, not committed
+- MongoDB Atlas free tier has 512MB limit — sufficient for dev/pilot, need to plan for scale
+- Mitigation: Document Firebase setup steps in README, add Atlas upgrade to Phase 3 roadmap
+
+### Estimated Complexity
+**M** — Multiple components (auth, users, DB), but well-documented patterns. ~8-10 issues.
+
+---
+
+## EPIC 3: Gemini Live API Voice Pipeline
+
+### Overview
+Build the real-time bidirectional audio pipeline between the React Native app and Gemini's Live API. This is the technical core of ManasBridge — it handles mic capture, audio format conversion, WebSocket streaming to Gemini, and playback of AI responses. If this doesn't work, nothing works.
+
+### Goals
+- User taps mic → speaks in Telugu/Hindi/Tamil → Gemini responds in same language via voice
+- Latency under 2 seconds for first audio response
+- Natural turn-taking with Voice Activity Detection (VAD)
+- Graceful handling of interruptions (barge-in)
+
+### Scope
+**In Scope:**
+- Gemini Live API WebSocket client (`lib/gemini-live.ts`)
+  - Connection to `wss://generativelanguage.googleapis.com/ws/...BidiGenerateContent`
+  - Setup message with model config, system prompt, voice config
+  - Send: `realtime_input.media_chunks` with base64 16kHz 16-bit PCM mono
+  - Receive: `serverContent.modelTurn.parts[].inlineData` with 24kHz PCM audio
+  - Handle: `turnComplete`, `interrupted`, connection errors, reconnection
+- Audio capture module (`lib/audio-capture.ts`)
+  - React Native audio recording (via `expo-av` or `react-native-audio-api`)
+  - Capture at native rate → downsample to 16kHz → convert Float32 to Int16 PCM → base64
+  - Chunk streaming (send every ~100ms)
+- Audio playback module (`lib/audio-playback.ts`)
+  - Receive base64 24kHz PCM chunks → decode → queue → play seamlessly
+  - Handle chunk gaps, buffer underrun, AudioContext suspension
+- Connection state management (connecting, active, reconnecting, error, closed)
+- Ephemeral token support for client-side Gemini API access (production security)
+
+**Out of Scope:**
+- System prompt content (EPIC 4)
+- Screening state machine logic (EPIC 4)
+- UI components (EPIC 6)
+- Text fallback mode (EPIC 12)
+
+### Technical Approach
+WebSocket-based bidirectional streaming. The Gemini Live API (model: `gemini-2.5-flash-native-audio-preview`) handles language detection, VAD, and affective dialogue natively. Audio format conversion is the critical path — browser/native mic outputs 44.1/48kHz Float32, Gemini expects 16kHz Int16 PCM. Playback is 24kHz Int16 PCM.
+
+For React Native, `react-native-audio-api` provides low-level AudioContext access needed for PCM streaming. `expo-av` may work for recording but lacks fine-grained PCM chunk access. Reference implementation: [github.com/pathakmukul/Gemini-LIVE-API-Bidirectional-Audio-in-React-Native](https://github.com/pathakmukul/Gemini-LIVE-API-Bidirectional-Audio-in-React-Native).
+
+### Key Deliverables
+1. `GeminiLiveClient` class — connect, sendAudio, sendText, disconnect, onAudioChunk, onTranscript, onTurnComplete, onError callbacks
+2. `AudioCapture` class — start/stop mic, downsample to 16kHz, output base64 PCM chunks
+3. `AudioPlayback` class — receive base64 PCM, queue, play with seamless chunk stitching
+4. Integration test: speak → hear Gemini respond → verified on Android/iOS device
+5. Connection resilience: auto-reconnect on drop, session timeout handling
+
+### Dependencies
+- Upstream: EPIC 1 (project structure)
+- Downstream: EPIC 4 (screening engine uses this pipeline), EPIC 6 (UI connects to this)
+
+### Risks
+- **High risk**: React Native audio PCM streaming is not well-supported by mainstream libraries. `expo-av` abstracts away raw PCM access. May need native modules or `react-native-audio-api`.
+- **High risk**: Audio format mismatch (sample rate, bit depth) causes garbled audio — the #1 bug source
+- **Medium risk**: Gemini Live API rate limits on free tier may block development velocity
+- Mitigations:
+  - Build and test the audio pipeline on web first (Next.js prototype from DEMO_SPEC), then port to React Native
+  - Create an audio format test utility that plays a known tone through the pipeline
+  - Get multiple Gemini API keys across team member accounts
+
+### Estimated Complexity
+**L** — Cross-cutting, low-level audio engineering, limited React Native precedent, significant debugging. ~12-15 issues.
+
+### Research Papers
+1. **"HopeBot: An LLM-based chatbot for structured and interactive PHQ-9 depression screening"** — arxiv.org/abs/2507.05984
+   - Relevance: Directly comparable system — LLM conducting PHQ-9 via chat. Shows scoring agreement methodology.
+   - Key technique: Structured output parsing from conversational LLM for clinical scoring
+2. **"Gemini 2.5 Flash Native Audio"** — cloud.google.com/blog/topics/developers-practitioners/how-to-use-gemini-live-api-native-audio-in-vertex-ai
+   - Relevance: Official architecture guide for production Gemini Live API voice agents
+   - Key technique: WebSocket flow, audio encoding, affective dialogue configuration
+
+---
+
+## EPIC 4: Clinical Screening Engine (PHQ-9 / GAD-7)
+
+### Overview
+Build the clinical intelligence layer: system prompts that guide Gemini through culturally-adapted PHQ-9/GAD-7 screenings, the state machine that tracks screening progress, response-to-score mapping, severity calculation, and the critical safety protocol for suicidal ideation detection.
+
+### Goals
+- Gemini conducts a natural, empathetic conversation that covers all PHQ-9 (9 questions) and GAD-7 (7 questions) items
+- Each user response is mapped to a 0-3 clinical score
+- Cultural idioms of distress (Hindi, Telugu, Tamil) are understood as clinical indicators
+- PHQ-9 Q9 (suicidal ideation) triggers immediate safety protocol
+- Screening output is a structured `ScreeningResult` object
+
+### Scope
+**In Scope:**
+- System prompts per language (`constants/system-prompts.ts`) for Telugu, Hindi, Tamil, English
+  - Conversation flow: greeting → warm-up → screening questions → summary
+  - Cultural idiom mapping table embedded in prompt (SPEC Section 4.4)
+  - Scoring instruction (map natural language to 0-3)
+  - Safety protocol instructions (Q9 handling)
+  - Structured JSON output format
+- PHQ-9 question bank in 4 languages (`constants/phq9-questions.ts`)
+- GAD-7 question bank in 4 languages (`constants/gad7-questions.ts`)
+- Cultural idiom mapping constants (`constants/cultural-idioms.ts`)
+- Screening state machine (`lib/screening-engine.ts`)
+  - States: IDLE → CONNECTING → GREETING → WARM_UP → SCREENING_ACTIVE → QUESTION_N → CLARIFICATION → SCORING → RESULTS → CRISIS
+  - Track current question, total questions, elapsed time
+  - Parse `###SCREENING_RESULT###` JSON from Gemini transcript output
+- Scoring logic (`packages/shared/constants/scoring.ts`)
+  - PHQ-9: 0-4 minimal, 5-9 mild, 10-14 moderate, 15-19 moderately severe, 20-27 severe
+  - GAD-7: 0-4 minimal, 5-9 mild, 10-14 moderate, 15-21 severe
+- Safety flag detection
+  - Monitor transcript for suicidal ideation keywords (Hindi/Telugu/Tamil/English)
+  - If PHQ-9 Q9 ≥ 1 OR safety keywords detected → immediately enter CRISIS state
+  - Crisis state: express care, provide helpline numbers, halt screening, flag session
+- Screening type selection logic: based on warm-up responses, AI picks PHQ-9 and/or GAD-7
+- Fallback scoring: if Gemini doesn't output structured JSON, make a separate `generateContent` text API call with full transcript to extract scores
+
+### Technical Approach
+The system prompt is the product — it encodes the entire clinical workflow, cultural adaptation, and safety logic. Gemini's native audio model handles language, empathy, and turn-taking. The screening engine on the client side is a state machine that tracks progress and extracts the structured result.
+
+Two-pass scoring approach:
+1. Primary: Gemini outputs `###SCREENING_RESULT###` JSON inline during conversation
+2. Fallback: If parsing fails, send full transcript to `gemini-2.5-flash` (text model) with a scoring-only prompt that returns clean JSON
+
+### Key Deliverables
+1. System prompts for Telugu, Hindi, Tamil, English — each culturally adapted with local idiom mapping
+2. PHQ-9 and GAD-7 question banks in 4 languages (standard translations + colloquial alternatives)
+3. Screening state machine with all state transitions and timer tracking
+4. Result parser: extract `ScreeningResult` from transcript, with fallback to text API
+5. Safety protocol: keyword detection + immediate CRISIS state transition + helpline delivery
+6. Scoring validation: unit tests that verify score calculation for all severity levels
+
+### Dependencies
+- Upstream: EPIC 3 (voice pipeline), EPIC 1 (shared constants)
+- Downstream: EPIC 5 (results persisted to backend), EPIC 6 (UI displays results), EPIC 7 (referrals triggered)
+
+### Risks
+- **High risk**: Gemini may not reliably output structured JSON in audio mode — it might try to speak the JSON characters
+- **Medium risk**: Cultural idiom mapping may miss regional variations — "tension" means different things in different districts
+- **Medium risk**: Safety keyword detection in transcript may have false positives/negatives
+- Mitigations:
+  - Use two-pass scoring (primary inline, fallback text API) — SPEC Section 5.3 note 5.4
+  - Start with well-documented idioms, add more based on pilot feedback
+  - Safety protocol errs on the side of caution — false positives are acceptable, false negatives are not
+
+### Estimated Complexity
+**L** — Requires clinical domain expertise, multilingual prompt engineering, safety-critical logic. ~10-15 issues.
+
+---
+
+## EPIC 5: Screening Persistence & Scoring API
+
+### Overview
+Backend endpoints to store screening results, retrieve history, and compute trend data. This turns ephemeral voice conversations into persistent health records that enable longitudinal tracking, ASHA worker coordination, and population-level analytics.
+
+### Goals
+- Every completed screening is saved with individual question scores, total, severity, and metadata
+- Users can view their screening history and mood trends over time
+- Backend validates and re-computes scores server-side (never trust client-only scoring)
+
+### Scope
+**In Scope:**
+- `screenings` collection with Mongoose schema (SPEC Section 6.1)
+- Screenings module in NestJS:
+  - `POST /screenings` — create screening record (receives `ScreeningResult` + metadata from client)
+  - `GET /screenings` — list user's screenings (paginated, sorted by date desc)
+  - `GET /screenings/:id` — single screening detail
+  - `GET /screenings/trends` — aggregated trend data (scores over time, severity distribution)
+- Server-side score re-validation: re-calculate total + severity from individual question scores
+- Safety flag handling: if `safety_flag: true`, auto-trigger ASHA alert (calls EPIC 7 internally)
+- Screening duration tracking
+
+**Out of Scope:**
+- Referral creation (EPIC 7 — triggered by screening but managed separately)
+- Analytics dashboard (EPIC 8)
+- ABHA health record sync (EPIC 9)
+
+### Technical Approach
+Standard NestJS CRUD module. The `POST /screenings` endpoint accepts the client's `ScreeningResult`, re-validates scores server-side using `packages/shared/constants/scoring.ts`, and stores. If `safety_flag` is true or severity ≥ moderate, it emits an internal event (NestJS EventEmitter) that EPIC 7's referral engine listens to.
+
+Trends endpoint uses MongoDB aggregation pipeline: group by week/month, compute average scores, severity distribution.
+
+### Key Deliverables
+1. `screenings` Mongoose schema with all fields from SPEC Section 6.1
+2. CRUD endpoints with proper validation DTOs and JWT auth
+3. Server-side score re-computation (never trust client scores)
+4. `GET /screenings/trends` with MongoDB aggregation for time-series data
+5. Internal event emission on safety flag / moderate+ severity
+6. Pagination on list endpoint (cursor-based or offset)
+
+### Dependencies
+- Upstream: EPIC 2 (backend core, auth, MongoDB), EPIC 1 (shared scoring constants)
+- Downstream: EPIC 7 (referral engine subscribes to screening events), EPIC 8 (analytics reads screening data)
+
+### Risks
+- MongoDB aggregation for trends could be slow with large datasets
+- Mitigation: Add compound index on `(user_id, created_at)`, use Atlas time-series collection if needed
+
+### Estimated Complexity
+**M** — Standard CRUD + aggregation, clear data model. ~6-8 issues.
+
+---
+
+## EPIC 6: Mobile App Screens & UX
+
+### Overview
+Build all React Native screens: onboarding, home, voice screening UI, results display, history/trends, self-care, and profile. Every screen must be voice-first (work for users who can't read) with large tap targets, high contrast, and voice read-aloud for all text.
+
+### Goals
+- A user who cannot read can complete onboarding and a full screening using voice alone
+- Screening UI shows live transcript, progress indicator, and mic state
+- Results screen clearly communicates severity and next steps without medical jargon
+- History screen shows mood trend chart
+
+### Scope
+**In Scope:**
+- Expo Router navigation structure: `(auth)/`, `(tabs)/`, `screening/`
+- **Onboarding flow** (SPEC Section 5.1):
+  - Language selection (large buttons with voice prompts)
+  - Phone verification (OTP via Firebase Auth client SDK)
+  - Basic profile collection (voice-guided: name, age, gender, district)
+  - Emergency contact
+  - ASHA worker link (optional)
+  - Consent screen (voice-read + tap)
+- **Home screen** (SPEC Section 5.2):
+  - Greeting in user's language
+  - Large mic button (primary CTA)
+  - Last screening summary + mood trend indicator
+  - Quick links: History, Talk to Someone, Self-Care Tips
+- **Screening screen** (SPEC Section 5.3):
+  - Three states: READY (mic button), ACTIVE (live transcript + progress bar + recording indicator), COMPLETE (transition to results)
+  - Mic button with recording animation (pulsing, color change)
+  - Live scrolling transcript (chat bubble style — user green, AI purple)
+  - Progress indicator (Q3/9)
+  - Timer display
+  - Crisis banner (if safety flag triggers — red, with helpline number)
+- **Results screen** (SPEC Section 5.4):
+  - Severity badge with color coding (green/yellow/orange/red)
+  - Score bar visualization
+  - Plain-language message (NOT clinical jargon)
+  - Primary action button (varies by severity: self-care / Tele-MANAS / helpline)
+  - "ASHA Worker Notified" confirmation (if applicable)
+  - Re-screen scheduling
+- **History screen**:
+  - List of past screenings (date, type, severity badge)
+  - Mood trend line chart (`MoodChart` component)
+- **Profile screen**:
+  - Language preference
+  - Emergency contact management
+  - ASHA worker link
+  - Data deletion ("Delete all my data")
+  - Consent management
+
+**Out of Scope:**
+- Voice pipeline logic (EPIC 3)
+- Screening engine logic (EPIC 4)
+- Self-care content (EPIC 11)
+- Offline mode (EPIC 12)
+
+### Technical Approach
+Expo Router for navigation. State management via React Context (screening state) + TanStack Query (API data). Chart library: `react-native-chart-kit` or `victory-native` for mood trends. Styling: NativeWind (Tailwind for React Native) or StyleSheet with design tokens from SPEC.
+
+Voice read-aloud: use `expo-speech` (wraps native TTS) to read all on-screen text on demand. Each text block has a small speaker icon that triggers TTS.
+
+Design tokens (SPEC Section — pitch deck colors):
+- Background: #12081F (deep purple-black)
+- Cards: #1E1133
+- Accent: #7C4DBC (purple), #F4A261 (amber)
+- Severity: #2EC4B6 (teal/minimal), #F4A261 (amber/mild), #E76F51 (coral/moderate), #E63946 (red/severe)
+
+### Key Deliverables
+1. Expo Router navigation structure with auth guard (redirect to onboarding if not logged in)
+2. Onboarding flow: 6 screens, voice-guided, large tap targets, works without reading
+3. Home screen with mic button CTA, last screening summary, mood indicator
+4. Screening screen with live transcript, progress bar, recording animation, crisis banner
+5. Results screen with severity badge, action buttons, ASHA notification status
+6. History screen with screening list and mood trend chart
+7. Profile screen with language, contacts, data deletion, consent
+8. Voice read-aloud integration on all text-heavy screens
+
+### Dependencies
+- Upstream: EPIC 3 (voice pipeline for screening screen), EPIC 4 (screening engine for state/results), EPIC 2 (backend for auth + data)
+- Downstream: EPIC 11 (self-care content fills a tab), EPIC 12 (offline mode enhances these screens)
+
+### Risks
+- **Medium risk**: Voice read-aloud quality varies by device — some Android devices have poor TTS for Indian languages
+- **Medium risk**: Designing for low-literacy users requires user testing — assumptions may be wrong
+- Mitigations:
+  - Test TTS quality on budget Android devices (Redmi, Realme)
+  - Use icons + color as primary communication, text as secondary
+
+### Estimated Complexity
+**XL** → Split into sub-epics if needed. Multiple screens, each with voice-first UX considerations. ~15-20 issues.
+
+---
+
+## EPIC 7: Referral Engine & ASHA Worker Alerts
+
+### Overview
+When a screening indicates moderate+ severity or triggers a safety flag, the system must take action: create a referral record, send SMS to the linked ASHA worker, and for emergencies, alert the emergency contact. This is the care coordination layer that turns screening into action.
+
+### Goals
+- Moderate+ screening → auto-create referral + ASHA SMS within 60 seconds
+- Safety flag → ASHA SMS + emergency contact alert within 60 seconds
+- Tele-MANAS connection via deep link / phone dialer
+- Referral status tracking (pending → acknowledged → completed)
+
+### Scope
+**In Scope:**
+- `referrals` collection with Mongoose schema (SPEC Section 6.1)
+- `asha_alerts` collection with Mongoose schema (SPEC Section 6.1)
+- Referrals module:
+  - `POST /referrals` — create referral (internal, triggered by screening event)
+  - `GET /referrals` — list user's referrals
+  - `PUT /referrals/:id/status` — update status
+- Alerts module:
+  - `POST /alerts/asha` — send ASHA worker SMS alert
+  - `POST /alerts/emergency` — trigger emergency protocol
+- SMS integration via MSG91 (primary, Indian provider) or Twilio (fallback)
+  - SMS format from SPEC Section 5.5
+  - Delivery status tracking (sent, delivered, failed)
+- Event listener: subscribe to screening creation events (from EPIC 5), auto-create referral + alert based on severity
+- Tele-MANAS connection: `tel:14416` deep link on mobile
+- DMHP facility directory: static JSON of nearest DMHP centers by district (for severe referrals)
+
+**Out of Scope:**
+- ASHA worker mobile app (future — they receive SMS only for now)
+- Tele-MANAS API integration (not yet available — use phone deep link)
+- Automated follow-up scheduling (Phase 3)
+
+### Technical Approach
+NestJS EventEmitter pattern: EPIC 5's screening service emits `screening.created` event with severity and safety flag. This EPIC's referral service listens, creates the referral record, and triggers ASHA SMS via MSG91 HTTP API. Emergency protocol sends both ASHA and emergency contact SMS simultaneously.
+
+MSG91 integration: Simple HTTP POST to their transactional SMS API. Template pre-registered for compliance with Indian DLT (Distributed Ledger Technology) SMS regulations.
+
+### Key Deliverables
+1. `referrals` and `asha_alerts` Mongoose schemas
+2. Referral auto-creation on screening event (moderate+ or safety flag)
+3. MSG91 SMS service with template, send, and delivery status webhook
+4. Emergency protocol: parallel ASHA + emergency contact SMS within 60 seconds
+5. Tele-MANAS deep link integration on mobile
+6. Static DMHP directory by district (Telangana, Andhra Pradesh to start)
+
+### Dependencies
+- Upstream: EPIC 5 (screening events trigger referrals), EPIC 2 (user data for ASHA phone, emergency contact)
+- Downstream: EPIC 8 (analytics tracks referral completion rates)
+
+### Risks
+- **Medium risk**: Indian DLT SMS compliance requires pre-registered templates and sender IDs — takes 2-3 business days
+- **Low risk**: SMS delivery to rural areas may be unreliable
+- Mitigations:
+  - Register MSG91 templates early in development
+  - Log delivery failures and implement retry logic (3 retries with exponential backoff)
+
+### Estimated Complexity
+**M** — Clear integration pattern, but SMS compliance adds setup overhead. ~7-9 issues.
+
+---
+
+## EPIC 8: Analytics & Trend Tracking
+
+### Overview
+Anonymized, aggregated analytics to understand population-level mental health patterns, track system effectiveness, and provide data for pilot evaluation with PHC partners.
+
+### Goals
+- Dashboard data for: screenings/day, severity distribution, referral completion, language breakdown
+- All analytics anonymized — no individual user data in analytics pipeline
+- Trend detection: alert if 3+ consecutive screenings for a user show worsening
+
+### Scope
+**In Scope:**
+- Analytics module in NestJS:
+  - `GET /analytics/overview` — aggregate stats (total screenings, avg duration, severity distribution)
+  - `GET /analytics/trends` — time-series data (screenings per day/week, severity over time)
+  - `GET /analytics/referrals` — referral funnel (created → acknowledged → completed)
+  - `GET /analytics/languages` — language distribution
+- MongoDB aggregation pipelines for all analytics queries
+- User-level worsening trend detection:
+  - After each screening, check last 3 screenings
+  - If all 3 show increasing severity → emit `user.worsening` event → auto-alert ASHA
+- Anonymization layer: strip user_id, phone, name from analytics responses
+
+**Out of Scope:**
+- Admin dashboard UI (future — CLI or basic web page for now)
+- Machine learning predictions (Phase 3/4)
+- Real-time streaming analytics
+
+### Technical Approach
+MongoDB aggregation pipelines with `$group`, `$bucket`, `$dateFromParts`. For worsening detection, a simple post-screening check: query last 3 screenings, compare scores. This runs synchronously after screening save, not as a background job (volume is low enough).
+
+### Key Deliverables
+1. Analytics endpoints with MongoDB aggregations (overview, trends, referrals, languages)
+2. Anonymization middleware that strips PII from analytics responses
+3. Worsening trend detector: 3+ consecutive worsening → ASHA alert
+4. Seed script with mock data for testing analytics queries
+
+### Dependencies
+- Upstream: EPIC 5 (screening data), EPIC 7 (referral data)
+- Downstream: None directly (consumed by admin/pilot evaluation)
+
+### Risks
+- Analytics queries on large datasets could be slow without proper indexes
+- Mitigation: Create compound indexes on `(created_at, severity)`, `(user_id, created_at)`
+
+### Estimated Complexity
+**M** — Standard aggregations, clear requirements. ~5-7 issues.
+
+---
+
+## EPIC 9: ABDM / ABHA Integration
+
+### Overview
+Integrate with India's Ayushman Bharat Digital Mission (ABDM) to allow users to link their ABHA (Ayushman Bharat Health Account) ID. This enables health record interoperability and positions ManasBridge within the national health data ecosystem.
+
+### Goals
+- Users can verify and link their 14-digit ABHA number
+- Screening records can (optionally, with consent) be pushed as health records to ABDM
+
+### Scope
+**In Scope:**
+- ABDM Sandbox API integration (sandbox.abdm.gov.in)
+- ABHA ID verification flow:
+  - User enters ABHA number
+  - Backend calls ABDM verify API
+  - On success, store verified ABHA ID in user profile
+- `POST /users/me/abha-verify` endpoint
+- Consent collection for ABDM health record sharing (separate from general consent)
+
+**Out of Scope:**
+- Full ABDM production registration (requires organization onboarding — Phase 3)
+- Health record push to ABDM (Phase 3 — requires HIP registration)
+- ABHA number creation (users must already have one)
+
+### Technical Approach
+ABDM Sandbox provides REST APIs for ABHA verification. The sandbox is freely available for development. Production requires registering as a Health Information Provider (HIP) with NHA — a multi-week process.
+
+### Key Deliverables
+1. ABDM sandbox API client in NestJS (`abdm/` module)
+2. ABHA verification endpoint with proper error handling
+3. ABDM consent flow on mobile (consent for health record sharing)
+4. Documentation of production ABDM onboarding steps (for Phase 3)
+
+### Dependencies
+- Upstream: EPIC 2 (users module, auth)
+- Downstream: None in current phase
+
+### Risks
+- **Medium risk**: ABDM Sandbox API may have downtime or rate limits
+- **Low risk**: ABDM APIs change frequently — documentation may be stale
+- Mitigations:
+  - Mock ABDM responses for development, only hit sandbox for integration testing
+  - Pin to a specific ABDM API version
+
+### Estimated Complexity
+**S** — Single integration, sandbox is well-documented. ~3-5 issues.
+
+---
+
+## EPIC 10: Security, Privacy & Compliance
+
+### Overview
+Cross-cutting security hardening: data encryption, consent management, data deletion, audit logging, and DPDP Act compliance. This isn't a feature users see — it's the foundation of trust.
+
+### Goals
+- All data encrypted at rest and in transit
+- Users can delete all their data (Right to Erasure)
+- Consent is explicit, granular, and revocable
+- No audio recordings ever stored
+- Safety flags are immutable (never deleted even if user requests data deletion)
+
+### Scope
+**In Scope:**
+- MongoDB Atlas encryption at rest (enabled via Atlas settings)
+- TLS 1.3 for all API calls (enforced via NestJS)
+- On-device encryption: SQLite with SQLCipher for local data
+- Consent management:
+  - Consent record stored with timestamp and scope
+  - Granular consent: data collection, ASHA notifications, analytics (separately toggleable)
+  - Re-consent trigger if consent scope changes
+- Data deletion endpoint: `DELETE /users/me/data`
+  - Deletes: user profile, screenings, referrals
+  - Retains (anonymized): safety flags, anonymized analytics records
+- API rate limiting: `@nestjs/throttler` — 100 req/min per user
+- Input sanitization on all endpoints
+- Helmet.js security headers
+- CORS configuration (whitelist mobile app origins)
+- Audit log: log all data access/modification events (but NOT screening content)
+- DPDP Act compliance checklist documented
+
+**Out of Scope:**
+- Penetration testing (Phase 3)
+- SOC 2 / HIPAA compliance (future — for enterprise/government partnerships)
+- End-to-end encryption of voice stream (Gemini API is TLS, but not E2E)
+
+### Technical Approach
+Defense in depth: encryption at rest (MongoDB + SQLCipher), encryption in transit (TLS), input validation (class-validator), rate limiting (throttler), security headers (Helmet), CORS. Data deletion is a hard delete (not soft delete) with the exception of anonymized safety records.
+
+### Key Deliverables
+1. SQLCipher integration for React Native local storage
+2. Data deletion endpoint with cascade delete (user → screenings → referrals → alerts)
+3. Consent CRUD: store, retrieve, update, revoke
+4. Rate limiting on all endpoints
+5. Helmet.js + CORS configuration
+6. Audit logging middleware
+7. DPDP Act compliance documentation
+
+### Dependencies
+- Upstream: EPIC 2 (backend core), EPIC 5 (screening data for deletion), EPIC 6 (consent UI)
+- Downstream: None (applied to all EPICs)
+
+### Risks
+- SQLCipher adds complexity to React Native build — native module linking can fail
+- Mitigation: Use `react-native-quick-sqlite` with built-in encryption, or `expo-sqlite` if Expo adds encryption support
+
+### Estimated Complexity
+**M** — Multiple touch points but each is well-documented. ~8-10 issues.
+
+---
+
+## EPIC 11: Self-Care Content Module
+
+### Overview
+A library of culturally appropriate self-care content served based on screening severity and user language. Content is delivered via voice (primary) and text (secondary), covering breathing exercises, sleep hygiene, grounding techniques, and psychoeducation.
+
+### Goals
+- After every screening, users receive severity-appropriate self-care guidance
+- All content available in Telugu, Hindi, Tamil, English
+- Content works offline (pre-downloaded audio)
+
+### Scope
+**In Scope:**
+- Content model: `{ id, severity, language, type, title, body_text, audio_url?, duration_seconds? }`
+- Content types: breathing_exercise, sleep_hygiene, grounding, psychoeducation, gratitude_prompt, physical_activity
+- Content serving API: `GET /content/self-care/:severity/:language`
+- Self-care screen in mobile app (EPIC 6 provides the shell, this fills it)
+- Content authoring: create initial content library (5-10 items per severity level per language)
+- Audio generation: use Gemini TTS to generate self-care audio in each language
+- Local caching: download self-care audio for offline access
+- Content by severity (SPEC Section 5.7):
+  - Minimal: wellness tips, gratitude
+  - Mild: breathing exercises, sleep hygiene, physical activity
+  - Moderate: above + grounding, social connection, psychoeducation
+  - Severe: crisis resources ONLY (do not suggest self-care as sufficient)
+
+**Out of Scope:**
+- User-generated content
+- Video content
+- Therapist-curated personalized plans
+
+### Technical Approach
+Static content stored as JSON (or MongoDB collection for future CMS). Audio files generated via Gemini TTS API (one-time generation), stored on CDN (Firebase Storage or S3). Mobile app downloads and caches audio files on first launch and per-language-change.
+
+### Key Deliverables
+1. Content schema and seed data (40-60 items across 4 severity levels × 4 languages)
+2. Content API endpoint
+3. Audio generation script using Gemini TTS (batch process)
+4. Mobile: self-care screen with audio player
+5. Offline caching: pre-download audio on Wi-Fi
+
+### Dependencies
+- Upstream: EPIC 2 (backend for API), EPIC 6 (mobile shell for self-care tab)
+- Downstream: None
+
+### Risks
+- **Low risk**: Gemini TTS quality for Indian languages may vary
+- Mitigation: Test TTS output quality, fall back to `expo-speech` on-device TTS if needed
+
+### Estimated Complexity
+**M** — Content authoring is the bulk of work, tech is straightforward. ~6-8 issues.
+
+---
+
+## EPIC 12: Accessibility & Offline Mode
+
+### Overview
+Ensure ManasBridge works for its hardest-to-reach users: those on 2G networks, old Android devices, with low vision, or with no internet connectivity at all.
+
+### Goals
+- App usable on 2G connections (API calls < 50KB)
+- Basic screening possible offline (degraded mode)
+- All screens accessible for low vision (high contrast, large fonts, voice descriptions)
+- APK size < 30MB
+- Target Android 8+ (API 26)
+
+### Scope
+**In Scope:**
+- **Low bandwidth optimization:**
+  - Compress all API responses (gzip)
+  - Lazy-load non-critical content
+  - Image optimization (SVGs where possible, WebP otherwise)
+  - API payload size audit — every endpoint < 50KB response
+- **Offline screening mode:**
+  - If no internet: use locally cached system prompt + `expo-speech` TTS + Web Speech API STT
+  - Degraded quality (no Gemini, no affective dialogue, browser-level TTS/STT)
+  - Screening results cached locally, synced when online
+  - Banner: "You're offline — screening quality may be reduced"
+- **Accessibility:**
+  - All touch targets ≥ 48dp
+  - Font sizes ≥ 16sp, with OS font scaling support
+  - Color contrast ratio ≥ 4.5:1 (WCAG AA)
+  - Voice read-aloud for all screens (via `expo-speech`)
+  - Screen reader support (React Native accessibility props)
+- **Performance:**
+  - APK size audit — tree-shake, remove unused assets
+  - Startup time < 3 seconds on budget devices
+  - Memory profiling on devices with 2GB RAM
+
+**Out of Scope:**
+- USSD/IVR fallback (Phase 3 — requires Twilio Voice + IVR builder)
+- iOS optimization (Android-first for rural India)
+
+### Technical Approach
+Offline mode uses a "graceful degradation" pattern: detect network state, swap Gemini Live API client for a local STT/TTS wrapper that uses the same interface. `expo-speech` handles TTS in Indian languages (quality varies by device). For STT, `@react-native-voice/voice` or `expo-speech-recognition`.
+
+Network detection: `@react-native-community/netinfo` — detect 2G/3G/4G/WiFi/offline. On 2G, disable auto-sync and batch API calls. On offline, enable full offline mode.
+
+### Key Deliverables
+1. Network state manager with offline/2G/3G/4G/WiFi states
+2. Offline screening engine (local STT/TTS wrapper matching GeminiLiveClient interface)
+3. Local data sync: queue screening results offline, sync on reconnection
+4. Accessibility audit: all screens pass touch target, font size, contrast ratio checks
+5. Voice read-aloud integration on all text screens
+6. APK size optimization: < 30MB target
+7. Performance profiling on Redmi Note 10 (or similar budget device)
+
+### Dependencies
+- Upstream: EPIC 3 (voice pipeline — offline mode wraps the same interface), EPIC 6 (screens to make accessible)
+- Downstream: None
+
+### Risks
+- **High risk**: Offline STT in Telugu/Tamil on budget Android may be very poor quality
+- **Medium risk**: `expo-speech` TTS quality varies dramatically across Android OEMs
+- Mitigations:
+  - Offline mode is explicitly "degraded" — set user expectations
+  - Test on 5+ budget Android devices before pilot
+
+### Estimated Complexity
+**L** — Cross-cutting, device-specific testing, offline architecture is complex. ~10-12 issues.
+
+---
+
+## EPIC 13: Testing & Quality
+
+### Overview
+Testing infrastructure, test suites, and quality gates. This runs in parallel with all other EPICs — every feature PR must include tests.
+
+### Goals
+- Unit tests for all scoring logic, state machines, and API endpoints
+- Integration tests for auth flow, screening flow, referral creation
+- End-to-end test for complete screening flow (mobile → Gemini → backend → results)
+- No PR merges without passing tests
+
+### Scope
+**In Scope:**
+- **Backend testing:**
+  - Jest setup for NestJS
+  - Unit tests: scoring logic, severity calculation, safety flag detection
+  - Integration tests: auth flow (mock Firebase), screening CRUD, referral creation
+  - API tests: supertest for endpoint validation
+  - Mock factory for test data generation
+- **Mobile testing:**
+  - Jest + React Native Testing Library
+  - Unit tests: screening state machine, audio format conversion, result parser
+  - Component tests: MicButton, SeverityBadge, TranscriptDisplay, CrisisBanner
+  - Snapshot tests for critical screens
+- **Shared package testing:**
+  - Unit tests: scoring thresholds, severity calculation (all edge cases)
+  - Test: PHQ-9 score 0 → minimal, score 27 → severe, Q9=1 → safety flag
+  - Test: GAD-7 score boundaries (4→minimal, 5→mild, 9→mild, 10→moderate, etc.)
+- **E2E testing:**
+  - Detox (React Native E2E) for critical user flow: open app → select language → start screening → complete → see results
+  - Mock Gemini API for deterministic E2E tests
+
+**Out of Scope:**
+- Load testing (Phase 3)
+- Security penetration testing (Phase 3)
+- Usability testing with real users (requires ethics approval — Phase 3)
+
+### Technical Approach
+Jest for all unit/integration tests. Supertest for API endpoint testing. React Native Testing Library for component tests. Detox for E2E on mobile. Mock Gemini API responses using a recorded WebSocket transcript.
+
+Critical test: Safety flag detection. This must have 100% coverage. Test every known suicidal ideation phrase in all 4 languages.
+
+### Key Deliverables
+1. Jest config for backend, mobile, and shared packages
+2. Test utilities: mock data factory, mock Gemini client, mock Firebase auth
+3. Unit tests for scoring logic (100% coverage on `packages/shared/constants/scoring.ts`)
+4. Safety flag detection tests (all idioms in all languages)
+5. Backend integration tests for auth + screening + referral flows
+6. Mobile component tests for critical UI components
+7. E2E test: complete screening flow with Detox
+
+### Dependencies
+- Upstream: All EPICs (tests written alongside features)
+- Downstream: None
+
+### Risks
+- E2E tests with Detox are flaky on CI — especially with audio
+- Mitigation: E2E tests run locally as pre-release gate, not in CI
+
+### Estimated Complexity
+**L** — Spread across entire codebase, ongoing effort. ~12-15 issues (continuously growing).
+
+---
+
+## EPIC Priority & Sequencing
+
+| Priority | EPIC | Phase | Estimated Issues |
+|----------|------|-------|-----------------|
+| 🔴 P0 | EPIC 1: Monorepo & Shared Foundation | Week 1 | 3-5 |
+| 🔴 P0 | EPIC 3: Gemini Live API Voice Pipeline | Week 1-2 | 12-15 |
+| 🔴 P0 | EPIC 4: Clinical Screening Engine | Week 2-3 | 10-15 |
+| 🟠 P1 | EPIC 2: Backend Core | Week 1-2 | 8-10 |
+| 🟠 P1 | EPIC 6: Mobile App Screens & UX | Week 2-4 | 15-20 |
+| 🟠 P1 | EPIC 5: Screening Persistence | Week 3 | 6-8 |
+| 🟡 P2 | EPIC 7: Referral Engine & ASHA Alerts | Week 3-4 | 7-9 |
+| 🟡 P2 | EPIC 10: Security & Compliance | Week 3-4 | 8-10 |
+| 🟡 P2 | EPIC 13: Testing & Quality | Ongoing | 12-15 |
+| 🟢 P3 | EPIC 11: Self-Care Content | Week 4+ | 6-8 |
+| 🟢 P3 | EPIC 8: Analytics & Trends | Week 4+ | 5-7 |
+| 🟢 P3 | EPIC 9: ABDM / ABHA Integration | Week 4+ | 3-5 |
+| 🟢 P3 | EPIC 12: Accessibility & Offline | Week 4+ | 10-12 |
+| | | **TOTAL** | **~105-140 issues** |
+
+---
+
+## Recommended Reading Order (Research)
+
+1. **HopeBot (2025)** — arxiv.org/abs/2507.05984 — Most directly relevant: LLM-based PHQ-9 screening chatbot with validation study
+2. **Gemini Live API Architecture** — cloud.google.com/blog/topics/developers-practitioners/how-to-use-gemini-live-api-native-audio-in-vertex-ai — Production voice agent patterns
+3. **Gemini Native Audio Update (Dec 2025)** — blog.google/products/gemini/gemini-audio-model-updates — Multilingual capabilities, affective dialogue
+4. **PHQ-9/GAD-7 Instruction Manual** — goodmedicine.org.uk/files/assessment,%20phq9,%20gad7,%20etc.pdf — Official scoring guide from the instrument authors
+5. **LoResLM 2025 Workshop** — arxiv.org/abs/2412.16365 — Low-resource language NLP challenges (relevant to Telugu/Tamil)

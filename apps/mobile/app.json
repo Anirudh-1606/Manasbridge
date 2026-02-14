@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "ManasBridge",
+    "slug": "manasbridge",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "manasbridge",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "splash": {
+      "backgroundColor": "#12081F"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.manasbridge.app",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "ManasBridge needs microphone access for voice-based mental health screening."
+      }
+    },
+    "android": {
+      "package": "com.manasbridge.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#12081F"
+      },
+      "permissions": [
+        "RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      "expo-router"
+    ]
+  }
+}

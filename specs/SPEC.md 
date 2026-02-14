@@ -1,0 +1,700 @@
+# ManasBridge — Full Product Specification
+
+## 1. Overview
+
+**ManasBridge** is a voice-first AI mental health screening application for rural India. It conducts clinically validated depression (PHQ-9) and anxiety (GAD-7) screenings through natural voice conversation in Indian languages (Telugu, Hindi, Tamil), generates severity scores, triages users to the appropriate level of care, and coordinates follow-up with community health workers.
+
+### Core Thesis
+
+150 million Indians need mental health care. 85%+ never receive it — not because they don't want help, but because there's no one to ask, no way to ask in their language, and too much shame in asking a stranger. ManasBridge replaces the stranger with a private, voice-first AI that speaks their language and understands how they express distress.
+
+### Target User
+
+- **Primary**: Rural/semi-urban adults (18-65) in Tier 2/3 India with limited English literacy
+- **Secondary**: ASHA (Accredited Social Health Activist) workers who conduct community health screenings
+- **Tertiary**: PHC (Primary Health Centre) doctors who need structured screening data for patients
+
+---
+
+## 2. Problem Statement Alignment
+
+This solution addresses **3 ISB I-Venture HackFest 2026 problem statements** in a phased approach:
+
+| Phase | Problem Statement | How We Address It |
+|-------|------------------|-------------------|
+| **NOW** | Vernacular mental health triage for rural populations | Voice-first PHQ-9/GAD-7 in Telugu, Hindi, Tamil with culturally-adapted AI |
+| **NEXT** | Predictive healthcare models for Tier 2/3 India | Longitudinal mood + health signal tracking to predict deterioration |
+| **LATER** | Home-based remote health monitoring | Full remote diagnostic platform with ABDM-integrated records |
+
+---
+
+## 3. Architecture
+
+### 3.1 System Architecture
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│                    MOBILE APP (React Native)                  │
+│  ┌──────────┐  ┌──────────────┐  ┌────────────────────────┐ │
+│  │ Voice UI │  │ Chat Display │  │ Results / Dashboard    │ │
+│  │ (Mic/Spk)│  │ (Transcript) │  │ (Score, History, Tips) │ │
+│  └────┬─────┘  └──────┬───────┘  └────────────┬───────────┘ │
+│       │               │                        │              │
+│  ┌────┴───────────────┴────────────────────────┴───────────┐ │
+│  │              Audio/State Management Layer                │ │
+│  │  - WebSocket client for Gemini Live API                  │ │
+│  │  - Audio capture (16kHz PCM mono)                        │ │
+│  │  - Audio playback (24kHz PCM mono)                       │ │
+│  │  - Screening state machine                               │ │
+│  │  - Local encrypted storage (SQLite + encryption)         │ │
+│  └────┬─────────────────────────────────────────────────────┘ │
+└───────┼──────────────────────────────────────────────────────┘
+        │ WebSocket (wss://)
+        ▼
+┌──────────────────────────────────────────────────────────────┐
+│                    BACKEND (NestJS)                            │
+│  ┌────────────────┐  ┌──────────────┐  ┌──────────────────┐ │
+│  │ Screening API  │  │ ASHA Alert   │  │ Referral Engine  │ │
+│  │ - Session mgmt │  │ Service      │  │ - Tele-MANAS     │ │
+│  │ - Score calc   │  │ - SMS (Twilio│  │ - DMHP directory │ │
+│  │ - Risk triage  │  │   or MSG91)  │  │ - Emergency      │ │
+│  └────────────────┘  └──────────────┘  └──────────────────┘ │
+│  ┌────────────────┐  ┌──────────────┐  ┌──────────────────┐ │
+│  │ User Service   │  │ Analytics    │  │ ABDM Integration │ │
+│  │ - Auth (OTP)   │  │ - Anonymized │  │ - ABHA ID link   │ │
+│  │ - Profile      │  │ - Trends     │  │ - Health records  │ │
+│  └────────────────┘  └──────────────┘  └──────────────────┘ │
+│                            │                                  │
+│  ┌─────────────────────────┴────────────────────────────────┐ │
+│  │                    MongoDB (Encrypted)                    │ │
+│  │  Collections: users, screenings, referrals, asha_alerts  │ │
+│  └──────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### 3.2 Tech Stack
+
+| Layer | Technology | Rationale |
+|-------|-----------|-----------|
+| Mobile | React Native (Expo) | Cross-platform, Firebase SDK support, existing Gemini Live API examples |
+| Voice AI | Gemini 2.5 Flash Native Audio via Live API | Real-time bidirectional audio, 70+ language support, auto language detection, affective dialogue |
+| Backend | NestJS (TypeScript) | Type-safe, modular, good MongoDB integration |
+| Database | MongoDB Atlas | Schema flexibility for screening data, encryption at rest |
+| Auth | Firebase Auth (Phone/OTP) | Rural users don't have email; phone OTP is universal |
+| Push | Firebase Cloud Messaging | Notifications for follow-ups and ASHA worker alerts |
+| SMS | MSG91 or Twilio | ASHA worker SMS alerts (no smartphone required for ASHA) |
+| Health ID | ABDM Sandbox | ABHA number verification and health record linking |
+
+---
+
+## 4. Clinical Screening Framework
+
+### 4.1 PHQ-9 (Patient Health Questionnaire-9) — Depression
+
+The PHQ-9 is a validated, open-source screening tool. **No permission required to reproduce, translate, display, or distribute.**
+
+**9 Questions** — each scored 0-3 based on frequency over the past 2 weeks:
+- 0 = Not at all
+- 1 = Several days
+- 2 = More than half the days
+- 3 = Nearly every day
+
+| # | Standard English Question | Cultural Adaptation Note |
+|---|--------------------------|------------------------|
+| 1 | Little interest or pleasure in doing things | In Hindi: "Kisi kaam mein mann nahi lagta?" / In Telugu: "Emi cheyalani anipinchadu?" |
+| 2 | Feeling down, depressed, or hopeless | In Hindi: "Udaas ya nirash feel hota hai?" / In Telugu: "Nirasha ga untundi?" |
+| 3 | Trouble falling or staying asleep, or sleeping too much | In Hindi: "Neend mein dikkat hoti hai?" / In Telugu: "Nidra saruga raadu?" |
+| 4 | Feeling tired or having little energy | In Hindi: "Thakaan lagti hai ya energy nahi hoti?" / In Telugu: "Alasata ga untundi?" |
+| 5 | Poor appetite or overeating | In Hindi: "Bhookh kam lagti hai ya zyada khate hain?" / In Telugu: "Aakali takkuva aindi?" |
+| 6 | Feeling bad about yourself — or that you are a failure | In Hindi: "Apne aap ko bura feel karte hain?" / In Telugu: "Meeru failure anipistundi?" |
+| 7 | Trouble concentrating on things | In Hindi: "Dhyaan lagane mein dikkat hoti hai?" / In Telugu: "Concentrate cheyyalem?" |
+| 8 | Moving or speaking slowly, or being fidgety/restless | In Hindi: "Bohot dheere chalte hain ya behaal rehte hain?" |
+| 9 | Thoughts that you would be better off dead, or of hurting yourself | **CRITICAL SAFETY QUESTION** — triggers immediate escalation |
+
+**Scoring:**
+| Score Range | Severity | Action |
+|------------|----------|--------|
+| 0-4 | Minimal | Wellness tips, invite to re-screen in 2 weeks |
+| 5-9 | Mild | Self-care guidance, psychoeducation, re-screen in 1 week |
+| 10-14 | Moderate | **Connect to Tele-MANAS counselor**, alert ASHA worker |
+| 15-19 | Moderately Severe | **Urgent Tele-MANAS referral**, ASHA worker home visit |
+| 20-27 | Severe | **Emergency: contact ASHA + family + nearest DMHP facility** |
+
+**Critical Safety Rule**: If question 9 scores ≥ 1 (any suicidal ideation), **immediately**:
+1. Express care and concern through the AI voice
+2. Provide Vandrevala Foundation helpline (1860-2662-345) and iCall (9152987821)
+3. Alert registered ASHA worker via SMS
+4. Alert emergency contact if registered
+5. Do NOT continue screening — shift to safety protocol
+
+### 4.2 GAD-7 (Generalized Anxiety Disorder-7) — Anxiety
+
+**7 Questions** — same 0-3 scoring as PHQ-9, over past 2 weeks:
+
+| # | Standard English Question |
+|---|--------------------------|
+| 1 | Feeling nervous, anxious, or on edge |
+| 2 | Not being able to stop or control worrying |
+| 3 | Worrying too much about different things |
+| 4 | Trouble relaxing |
+| 5 | Being so restless that it's hard to sit still |
+| 6 | Becoming easily annoyed or irritable |
+| 7 | Feeling afraid as if something awful might happen |
+
+**Scoring:**
+| Score Range | Severity | Action |
+|------------|----------|--------|
+| 0-4 | Minimal | Wellness tips |
+| 5-9 | Mild | Self-care, breathing exercises, re-screen in 1 week |
+| 10-14 | Moderate | **Connect to Tele-MANAS**, alert ASHA |
+| 15-21 | Severe | **Urgent referral to DMHP**, ASHA home visit |
+
+### 4.3 Screening Selection Logic
+
+The AI does NOT present this as "now I'll ask you 9 questions." Instead:
+
+1. **Opening**: Natural greeting in detected language. "Namaste, aap kaise hain?" / "Namaskaram, meeru ela unnaru?"
+2. **Warm-up**: 1-2 open-ended questions about their day/week to build comfort
+3. **Screening selection**: Based on warm-up responses, AI selects PHQ-9 (depression indicators) or GAD-7 (anxiety indicators) or both
+4. **Conversational screening**: Each question is woven into natural conversation, not read as a form
+5. **Follow-up probes**: If an answer is ambiguous, AI asks a clarifying follow-up in the same conversational tone
+6. **Scoring**: AI maps natural language responses to the 0-3 scale internally
+7. **Results delivery**: Presented as caring guidance, not a clinical diagnosis
+
+**Critical Constraint**: The AI must NEVER claim to diagnose. It screens and recommends — diagnosis is for professionals.
+
+### 4.4 Cultural Adaptation Rules
+
+Indian idioms of distress differ from Western clinical language. The AI must be trained to understand:
+
+| Clinical Term | Indian Expression (Hindi) | Indian Expression (Telugu) | Indian Expression (Tamil) |
+|--------------|--------------------------|---------------------------|--------------------------|
+| Depression | "Mann nahi lagta", "dil bhaari hai" | "Manasu baaga ledu", "emi tochadu" | "Manasula oru baaram" |
+| Anxiety | "Tension hoti hai", "ghabrahat" | "Bayam ga untundi", "tension ga undi" | "Bayam irukku", "tension" |
+| Insomnia | "Neend nahi aati" | "Nidra raadu" | "Thookkam varaathu" |
+| Fatigue | "Thakaan rehti hai" | "Alasata", "saripoyindi" | "Sorvaa irukku" |
+| Loss of appetite | "Bhookh nahi lagti" | "Aakali undadu" | "Pasi illai" |
+| Hopelessness | "Koi umeed nahi", "sab bekar" | "Hope ledu", "em chesina laabham ledu" | "Nambikkai illai" |
+| Suicidal ideation | "Jeene ka mann nahi", "sab khatam" | "Brathakali anipinchadu" | "Vaazha manam illai" |
+
+The system prompt for Gemini MUST include these mappings and instruct the model to:
+- Listen for these phrases as clinical indicators
+- NOT translate questions literally from English
+- Ask questions using natural idiomatic phrasing in each language
+- Respond with empathy using culturally appropriate expressions of care
+
+---
+
+## 5. Feature Specification
+
+### 5.1 User Onboarding
+
+| Step | Screen | Details |
+|------|--------|---------|
+| 1 | Language Selection | Large buttons: తెలుగు, हिंदी, தமிழ், English. Voice prompt plays in each. |
+| 2 | Phone Verification | OTP via Firebase Auth. Minimal — just phone number. |
+| 3 | Basic Profile | Voice-collected: Name, Age, Gender, District. Optional: ABHA ID. |
+| 4 | Emergency Contact | "Kisi trusted insaan ka number dein" — for safety escalation |
+| 5 | ASHA Worker Link | Optional: Enter ASHA worker's phone number for coordination |
+| 6 | Consent | Voice-read consent in selected language. Tap to agree. |
+
+**Design principle**: Every screen must work for someone who cannot read. Voice prompts explain every element. Large tap targets. Maximum 2 actions per screen.
+
+### 5.2 Home Screen
+
+```
+┌─────────────────────────────┐
+│  🙏 Namaskaram, [Name]      │
+│  Meeru ela unnaru?          │
+│                             │
+│  ┌───────────────────────┐  │
+│  │                       │  │
+│  │    🎙️ [Large Mic      │  │
+│  │       Button]         │  │
+│  │                       │  │
+│  │  "Tap to talk"        │  │
+│  └───────────────────────┘  │
+│                             │
+│  Last screening: 3 days ago │
+│  Mood trend: ↗️ Improving   │
+│                             │
+│  ┌──────┐  ┌──────────────┐ │
+│  │📊    │  │📞            │ │
+│  │History│  │Talk to       │ │
+│  │      │  │Someone       │ │
+│  └──────┘  └──────────────┘ │
+│                             │
+│  ┌──────────────────────┐   │
+│  │ 🧘 Self-Care Tips    │   │
+│  └──────────────────────┘   │
+└─────────────────────────────┘
+```
+
+### 5.3 Voice Screening Flow
+
+**State Machine:**
+
+```
+IDLE → GREETING → WARM_UP → SCREENING_ACTIVE → QUESTION_N → 
+  ├→ CLARIFICATION (if ambiguous) → QUESTION_N+1
+  ├→ SAFETY_ALERT (if Q9 ≥ 1) → CRISIS_PROTOCOL
+  └→ SCORING → RESULTS → TRIAGE → REFERRAL_ACTION
+```
+
+**Gemini Live API Integration:**
+
+```
+Connection: WebSocket to wss://generativelanguage.googleapis.com/ws/...
+Model: gemini-2.5-flash-native-audio-preview (latest stable)
+Audio Input: 16-bit PCM, 16kHz, mono
+Audio Output: 16-bit PCM, 24kHz, mono
+Features enabled:
+  - Voice Activity Detection (VAD) for natural turn-taking
+  - Affective dialogue for empathetic responses
+  - Auto language detection
+  - Barge-in support (user can interrupt)
+```
+
+**System Prompt Structure (sent at session setup):**
+
+```
+You are ManasBridge, a compassionate mental health screening assistant for 
+rural India. You speak [LANGUAGE]. 
+
+YOUR ROLE:
+- You are NOT a doctor or therapist. You are a screening tool.
+- You conduct PHQ-9 and/or GAD-7 screenings through natural conversation.
+- You NEVER diagnose. You screen and recommend.
+
+CONVERSATION FLOW:
+1. Greet warmly in [LANGUAGE]
+2. Ask 1-2 warm-up questions about their day
+3. Based on their responses, begin PHQ-9 or GAD-7 (or both)
+4. Ask each screening question naturally — do NOT read them like a form
+5. If a response is ambiguous, ask ONE clarifying follow-up
+6. Map responses to the 0-3 scale internally
+7. After completing all questions, summarize with care
+
+CULTURAL ADAPTATION:
+[Include the full idiom mapping table from Section 4.4]
+
+SAFETY PROTOCOL:
+If the user expresses ANY suicidal ideation (PHQ-9 Q9 ≥ 1):
+- Immediately respond with empathy: "[Culturally appropriate expression of care]"
+- Say: "Aapki feelings important hain. Kuch log hain jo madad kar sakte hain."
+- Provide: Vandrevala Foundation (1860-2662-345), iCall (9152987821)
+- Do NOT continue the screening
+- Flag this session for ASHA worker alert
+
+SCORING OUTPUT FORMAT:
+After screening, output a structured JSON block (hidden from user):
+{
+  "screening_type": "PHQ9" | "GAD7" | "BOTH",
+  "responses": [{"question": 1, "score": 0-3, "raw_response": "..."}],
+  "total_score": number,
+  "severity": "minimal" | "mild" | "moderate" | "moderately_severe" | "severe",
+  "safety_flag": boolean,
+  "recommended_action": "self_care" | "tele_manas" | "urgent_referral" | "emergency",
+  "language_detected": "te" | "hi" | "ta" | "en"
+}
+```
+
+### 5.4 Results Screen
+
+After screening completes:
+
+```
+┌─────────────────────────────┐
+│  Your Wellness Check        │
+│                             │
+│  ┌───────────────────────┐  │
+│  │ ██████████░░░░ 14/27  │  │
+│  │ Moderate               │  │
+│  │                       │  │
+│  │ You're going through  │  │
+│  │ a difficult time.     │  │
+│  │ You're not alone.     │  │
+│  └───────────────────────┘  │
+│                             │
+│  Recommended:               │
+│  ┌───────────────────────┐  │
+│  │ 📞 Talk to a          │  │
+│  │    Counselor           │  │
+│  │    (Tele-MANAS)       │  │
+│  │    Tap to connect     │  │
+│  └───────────────────────┘  │
+│                             │
+│  ┌───────────────────────┐  │
+│  │ 🧘 Self-Care Tips     │  │
+│  │    Breathing exercise │  │
+│  │    Sleep hygiene      │  │
+│  └───────────────────────┘  │
+│                             │
+│  ┌───────────────────────┐  │
+│  │ 📅 Re-screen in       │  │
+│  │    1 week             │  │
+│  └───────────────────────┘  │
+│                             │
+│  Your ASHA worker has been  │
+│  notified. They may visit.  │
+└─────────────────────────────┘
+```
+
+**UI Rules:**
+- NEVER show raw scores to the user (e.g., "14/27"). Show severity in plain language.
+- Use color coding: Green (minimal), Yellow (mild), Orange (moderate), Red (severe)
+- All text has voice read-aloud button
+- Results stored locally, encrypted
+- ASHA worker notification sent automatically for moderate+
+
+### 5.5 ASHA Worker SMS Alert
+
+When a screening results in moderate+ severity, send SMS to linked ASHA worker:
+
+```
+ManasBridge Alert:
+[User Name], [Age]/[Gender], [Village/District]
+Screening: [PHQ-9/GAD-7]
+Severity: [Moderate/Severe]
+Action needed: [Follow-up visit / Urgent attention]
+Safety flag: [Yes/No]
+Call Tele-MANAS: 14416
+```
+
+**SMS service**: MSG91 (Indian provider, better rates) or Twilio as fallback.
+
+### 5.6 Mood Tracking & History
+
+- After each screening, score is stored with timestamp
+- Dashboard shows trend line over time (simple line chart)
+- Weekly push notification: "Aapka wellness check ka samay aa gaya hai" (Time for your wellness check)
+- If 3+ consecutive screenings show worsening trend → auto-alert ASHA worker
+
+### 5.7 Self-Care Module
+
+Based on severity, serve culturally appropriate self-care content:
+
+| Severity | Content |
+|----------|---------|
+| Minimal | General wellness tips, gratitude journaling prompt (voice) |
+| Mild | Guided breathing (voice), sleep hygiene tips, physical activity encouragement |
+| Moderate | Above + grounding exercises, social connection encouragement, psychoeducation about depression/anxiety |
+| Severe | Crisis resources only — do not provide self-care as if it's sufficient |
+
+All content delivered via voice in the user's language.
+
+---
+
+## 6. Data Model
+
+### 6.1 Collections
+
+**users**
+```json
+{
+  "_id": "ObjectId",
+  "phone": "+91XXXXXXXXXX",
+  "name": "string",
+  "age": "number",
+  "gender": "male | female | other",
+  "language": "te | hi | ta | en",
+  "district": "string",
+  "state": "string",
+  "abha_id": "string | null",
+  "asha_worker_phone": "+91XXXXXXXXXX | null",
+  "emergency_contact_phone": "+91XXXXXXXXXX | null",
+  "created_at": "ISODate",
+  "last_screening_at": "ISODate | null",
+  "consent_given_at": "ISODate"
+}
+```
+
+**screenings**
+```json
+{
+  "_id": "ObjectId",
+  "user_id": "ObjectId (ref: users)",
+  "screening_type": "PHQ9 | GAD7",
+  "responses": [
+    {
+      "question_number": 1,
+      "score": 0,
+      "raw_user_response": "string (transcribed)",
+      "ai_question_asked": "string (transcribed)"
+    }
+  ],
+  "total_score": 14,
+  "severity": "moderate",
+  "safety_flag": false,
+  "recommended_action": "tele_manas",
+  "language": "te",
+  "session_duration_seconds": 180,
+  "created_at": "ISODate"
+}
+```
+
+**referrals**
+```json
+{
+  "_id": "ObjectId",
+  "screening_id": "ObjectId (ref: screenings)",
+  "user_id": "ObjectId (ref: users)",
+  "type": "tele_manas | dmhp | emergency | asha_followup",
+  "status": "pending | acknowledged | completed",
+  "asha_notified_at": "ISODate | null",
+  "tele_manas_connected_at": "ISODate | null",
+  "notes": "string",
+  "created_at": "ISODate"
+}
+```
+
+**asha_alerts**
+```json
+{
+  "_id": "ObjectId",
+  "asha_phone": "+91XXXXXXXXXX",
+  "user_id": "ObjectId (ref: users)",
+  "screening_id": "ObjectId (ref: screenings)",
+  "severity": "moderate | moderately_severe | severe",
+  "safety_flag": false,
+  "sms_sent_at": "ISODate",
+  "sms_delivery_status": "sent | delivered | failed",
+  "created_at": "ISODate"
+}
+```
+
+### 6.2 Local Storage (On-Device)
+
+Using SQLite with SQLCipher encryption:
+
+- `local_screenings` — cached screening results for offline viewing
+- `local_mood_entries` — quick mood check-ins between full screenings
+- `local_settings` — language preference, notification settings
+- `audio_cache` — pre-downloaded self-care audio content for offline use
+
+---
+
+## 7. API Endpoints
+
+### 7.1 Auth
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/auth/send-otp` | Send OTP to phone number |
+| POST | `/auth/verify-otp` | Verify OTP, return JWT |
+| POST | `/auth/refresh` | Refresh JWT token |
+
+### 7.2 Users
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/users/me` | Get current user profile |
+| PUT | `/users/me` | Update profile |
+| PUT | `/users/me/asha-worker` | Link ASHA worker phone |
+| PUT | `/users/me/emergency-contact` | Set emergency contact |
+| POST | `/users/me/abha-verify` | Verify and link ABHA ID via ABDM sandbox |
+
+### 7.3 Screenings
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/screenings` | Create new screening record (called after AI session completes) |
+| GET | `/screenings` | List user's screening history |
+| GET | `/screenings/:id` | Get specific screening detail |
+| GET | `/screenings/trends` | Get mood/severity trend data for charts |
+
+### 7.4 Referrals
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/referrals` | Create referral (auto-triggered by screening severity) |
+| GET | `/referrals` | List user's referrals |
+| PUT | `/referrals/:id/status` | Update referral status (for ASHA worker app in future) |
+
+### 7.5 Alerts
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/alerts/asha` | Send ASHA worker SMS alert |
+| POST | `/alerts/emergency` | Trigger emergency protocol (safety flag) |
+
+### 7.6 Content
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/content/self-care/:severity/:language` | Get self-care content |
+| GET | `/content/helplines` | Get crisis helpline numbers |
+
+---
+
+## 8. Security & Privacy
+
+### 8.1 Data Protection
+
+- All data encrypted at rest (MongoDB Atlas encryption + SQLCipher on device)
+- All data encrypted in transit (TLS 1.3)
+- Audio recordings are NEVER stored — only transcripts (and those are optional)
+- Screening responses stored as structured data, not raw conversation
+- Users can delete all their data at any time ("Right to be forgotten")
+- DPDP Act (Digital Personal Data Protection Act, 2023) compliant
+
+### 8.2 Consent
+
+- Explicit voice + tap consent before first screening
+- Consent covers: data collection, ASHA worker notification, anonymous analytics
+- Consent is granular — user can opt out of ASHA notifications
+- Re-consent required if data usage changes
+
+### 8.3 Safety Protocols
+
+- PHQ-9 Q9 (suicidal ideation) triggers immediate safety protocol regardless of total score
+- Safety flag stored separately and never deleted
+- Emergency contacts notified within 60 seconds of safety flag
+- ASHA worker notified within 60 seconds of safety flag
+- App never tells user "you are fine" if safety flag is triggered
+- All crisis helpline numbers work offline (stored locally)
+
+---
+
+## 9. Accessibility Requirements
+
+| Requirement | Implementation |
+|-------------|---------------|
+| Low literacy | Voice-first for everything. No text-only screens. |
+| Low vision | High contrast, large fonts (min 16sp), voice descriptions |
+| Low bandwidth | App works on 2G. All API calls < 50KB. Voice uses efficient codec. |
+| Offline | Screening can start offline using cached Gemini system prompt (degraded mode). Results sync when online. |
+| Old devices | Target Android 8+ (API 26). Keep APK < 30MB. |
+| No smartphone | Future: USSD/IVR version using Twilio voice (Phase 2) |
+
+---
+
+## 10. Metrics & Analytics (Anonymized)
+
+| Metric | Purpose |
+|--------|---------|
+| Screenings completed per day/week | Usage |
+| Average screening duration | UX optimization |
+| Severity distribution | Population health insights |
+| Referral completion rate | Are people actually getting help? |
+| Re-screening rate | Are users coming back? |
+| Safety flag frequency | Crisis monitoring |
+| Language distribution | Demand by language |
+| ASHA follow-up rate | Is the coordination working? |
+
+All analytics are anonymized and aggregated. No individual data leaves the device without consent.
+
+---
+
+## 11. Regulatory & Compliance
+
+| Regulation | Status |
+|-----------|--------|
+| DPDP Act 2023 (India) | Compliant — consent-based, data minimization, right to erasure |
+| Mental Healthcare Act 2017 | Compliant — we screen, not diagnose; we refer to licensed professionals |
+| ABDM/ABHA | Integration via sandbox API for health ID verification |
+| PHQ-9 / GAD-7 License | Open-source tools, no permission required for use/translation |
+| Medical Device Classification | NOT a medical device — screening tool only, with explicit disclaimers |
+
+**Disclaimer (shown in app):**
+> "ManasBridge is a wellness screening tool. It does not diagnose medical conditions. If you are in crisis, please contact Vandrevala Foundation (1860-2662-345) or your nearest hospital immediately."
+
+---
+
+## 12. Directory Structure
+
+```
+manasbridge/
+├── apps/
+│   └── mobile/                     # React Native (Expo) app
+│       ├── app/                    # Expo Router screens
+│       │   ├── (auth)/             # Login, OTP, Onboarding
+│       │   ├── (tabs)/             # Main tab navigation
+│       │   │   ├── home.tsx        # Home screen with mic button
+│       │   │   ├── history.tsx     # Screening history & trends
+│       │   │   ├── self-care.tsx   # Self-care content
+│       │   │   └── profile.tsx     # Settings & profile
+│       │   ├── screening/          # Voice screening flow
+│       │   │   ├── active.tsx      # Active screening UI
+│       │   │   └── results.tsx     # Results display
+│       │   └── _layout.tsx
+│       ├── components/
+│       │   ├── VoiceMicButton.tsx
+│       │   ├── ScreeningProgress.tsx
+│       │   ├── SeverityBadge.tsx
+│       │   ├── MoodChart.tsx
+│       │   └── CrisisBanner.tsx
+│       ├── lib/
+│       │   ├── gemini-live.ts      # Gemini Live API WebSocket client
+│       │   ├── audio-manager.ts    # Audio capture/playback
+│       │   ├── screening-engine.ts # PHQ-9/GAD-7 state machine & scoring
+│       │   ├── storage.ts          # Encrypted local storage
+│       │   └── api-client.ts       # Backend API client
+│       ├── constants/
+│       │   ├── phq9-questions.ts   # All PHQ-9 questions in 4 languages
+│       │   ├── gad7-questions.ts   # All GAD-7 questions in 4 languages
+│       │   ├── cultural-idioms.ts  # Idiom-to-clinical mapping
+│       │   ├── helplines.ts        # Crisis helpline numbers
+│       │   └── system-prompts.ts   # Gemini system prompts per language
+│       └── app.json
+│
+├── apps/
+│   └── backend/                    # NestJS backend
+│       ├── src/
+│       │   ├── auth/               # OTP auth module
+│       │   ├── users/              # User CRUD
+│       │   ├── screenings/         # Screening records & scoring
+│       │   ├── referrals/          # Referral management
+│       │   ├── alerts/             # ASHA SMS + emergency alerts
+│       │   ├── content/            # Self-care content serving
+│       │   ├── abdm/               # ABHA verification
+│       │   ├── analytics/          # Anonymized metrics
+│       │   └── common/
+│       │       ├── guards/         # JWT auth guard
+│       │       ├── filters/        # Exception filters
+│       │       └── interceptors/   # Logging, transform
+│       ├── test/
+│       └── nest-cli.json
+│
+├── packages/
+│   └── shared/                     # Shared types & constants
+│       ├── types/
+│       │   ├── screening.ts
+│       │   ├── user.ts
+│       │   └── referral.ts
+│       └── constants/
+│           ├── scoring.ts          # PHQ-9/GAD-7 scoring logic
+│           └── severity.ts         # Severity thresholds
+│
+├── docs/
+│   ├── SPEC.md                     # This file
+│   ├── DEMO_SPEC.md                # Minimal demo spec
+│   └── API.md                      # API documentation
+│
+├── package.json                    # Monorepo root (npm workspaces or turborepo)
+├── turbo.json
+└── README.md
+```
+
+---
+
+## 13. Development Phases
+
+### Phase 1: HackDay MVP (1 day) → See DEMO_SPEC.md
+
+### Phase 2: Post-Hackathon (2-4 weeks)
+- Full NestJS backend with MongoDB
+- User auth with OTP
+- ASHA worker SMS integration
+- Complete PHQ-9 + GAD-7 (all 16 questions)
+- Screening history with trend charts
+- Self-care content library
+- Basic ABDM sandbox integration
+
+### Phase 3: Pilot (1-3 months)
+- Partner with 1-2 PHCs in Telangana for field testing
+- ASHA worker feedback loop
+- Tele-MANAS API integration (if available)
+- Offline mode with degraded screening
+- USSD/IVR fallback for non-smartphone users
+
+### Phase 4: Scale (3-6 months)
+- Add Kannada, Malayalam, Bengali, Marathi
+- Predictive health models from longitudinal screening data
+- Remote health monitoring features
+- Full ABDM production integration
+- Android Play Store release
