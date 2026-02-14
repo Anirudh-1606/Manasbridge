@@ -19,6 +19,24 @@ export type {
   Referral,
   AshaAlert,
   ApiResponse,
+  AudioConfig,
+  GeminiSetupMessage,
+  GeminiAudioInputMessage,
+  GeminiClientContentMessage,
+  GeminiClientMessage,
+  GeminiAudioPart,
+  GeminiTextPart,
+  GeminiPart,
+  GeminiServerContentMessage,
+  GeminiSetupCompleteMessage,
+  GeminiGoAwayMessage,
+  GeminiServerMessage,
+  GeminiLiveCallbacks,
+} from './types';
+export {
+  ConnectionState,
+  isGeminiAudioPart,
+  isGeminiTextPart,
 } from './types';
 
 // Constants
@@ -31,5 +49,6 @@ export {
   validateScreeningResult,
   SEVERITY_CONFIG,
   HELPLINES,
+  DEFAULT_AUDIO_CONFIG,
 } from './constants';
 export type { SeverityResult, ScoreValidationResult, SeverityConfig, Helpline } from './constants';

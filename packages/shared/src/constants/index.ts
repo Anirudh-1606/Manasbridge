@@ -13,3 +13,5 @@ export type { SeverityConfig } from './severity';
 
 export { HELPLINES } from './helplines';
 export type { Helpline } from './helplines';
+
+export { DEFAULT_AUDIO_CONFIG } from './audio';

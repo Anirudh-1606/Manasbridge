@@ -16,3 +16,23 @@ export type {
   AshaAlert,
 } from './referral';
 export type { ApiResponse } from './api';
+export {
+  ConnectionState,
+  isGeminiAudioPart,
+  isGeminiTextPart,
+} from './voice-pipeline';
+export type {
+  AudioConfig,
+  GeminiSetupMessage,
+  GeminiAudioInputMessage,
+  GeminiClientContentMessage,
+  GeminiClientMessage,
+  GeminiAudioPart,
+  GeminiTextPart,
+  GeminiPart,
+  GeminiServerContentMessage,
+  GeminiSetupCompleteMessage,
+  GeminiGoAwayMessage,
+  GeminiServerMessage,
+  GeminiLiveCallbacks,
+} from './voice-pipeline';
