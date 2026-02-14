@@ -12,6 +12,13 @@ export interface AppConfig {
     expiresIn: string;
     refreshExpiresIn: string;
   };
+  cors: {
+    allowedOrigins: string[];
+  };
+  rateLimit: {
+    ttl: number;
+    limit: number;
+  };
 }
 
 export default (): AppConfig => ({
@@ -27,5 +34,14 @@ export default (): AppConfig => ({
     secret: process.env['JWT_SECRET'] ?? '',
     expiresIn: process.env['JWT_EXPIRES_IN'] ?? '7d',
     refreshExpiresIn: '30d',
+  },
+  cors: {
+    allowedOrigins: (process.env['CORS_ALLOWED_ORIGINS'] ?? 'http://localhost:8081,http://localhost:19006')
+      .split(',')
+      .map((origin) => origin.trim()),
+  },
+  rateLimit: {
+    ttl: parseInt(process.env['RATE_LIMIT_TTL'] ?? '60000', 10),
+    limit: parseInt(process.env['RATE_LIMIT_MAX'] ?? '100', 10),
   },
 });
