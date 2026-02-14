@@ -16,6 +16,8 @@ export type {
   AshaAlert,
 } from './referral';
 export type { ApiResponse } from './api';
+export type { AuditAction, AuditResource, AuditLogEntry } from './audit';
+export type { ConsentScope, ConsentStatus, ConsentRecord } from './consent';
 export {
   ConnectionState,
   isGeminiAudioPart,
