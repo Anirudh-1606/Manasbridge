@@ -63,6 +63,12 @@ export class UsersService {
     return user;
   }
 
+  async updateLastScreeningAt(id: string): Promise<void> {
+    await this.userModel
+      .findByIdAndUpdate(id, { $set: { last_screening_at: new Date() } })
+      .exec();
+  }
+
   async updateEmergencyContact(id: string, dto: UpdateEmergencyContactDto): Promise<UserDocument> {
     const user = await this.userModel
       .findByIdAndUpdate(
